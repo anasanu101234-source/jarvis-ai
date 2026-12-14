@@ -689,3 +689,308 @@ brainResponse = function(input) {
 };
 
 console.log('Jarvis Language Intelligence loaded.');
+
+/* ==========================================
+   JARVIS STAGE 3: KNOWLEDGE & REASONING ENGINE
+   ========================================== */
+
+const KnowledgeBrain = (() => {
+  const KEY = 'jarvis_knowledge_v3';
+
+  function load() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY));
+      return saved && Array.isArray(saved.facts)
+        ? saved
+        : { facts: [], concepts: {} };
+    } catch {
+      return { facts: [], concepts: {} };
+    }
+  }
+
+  let data = load();
+
+  function save() {
+    localStorage.setItem(KEY, JSON.stringify(data));
+  }
+
+  function normalize(value) {
+    return String(value).trim().toLowerCase();
+  }
+
+  function addFact(subject, relation, object) {
+    subject = normalize(subject);
+    relation = normalize(relation);
+    object = normalize(object);
+
+    if (!subject || !relation || !object) {
+      return { success: false, message: 'All three fields are required.' };
+    }
+
+    const contradiction = data.facts.find(f =>
+      f.subject === subject &&
+      f.relation === relation &&
+      f.object !== object
+    );
+
+    const duplicate = data.facts.some(f =>
+      f.subject === subject &&
+      f.relation === relation &&
+      f.object === object
+    );
+
+    if (duplicate) {
+      return { success: true, duplicate: true };
+    }
+
+    data.facts.push({
+      subject,
+      relation,
+      object,
+      created: new Date().toISOString()
+    });
+
+    data.concepts[subject] = true;
+    data.concepts[object] = true;
+
+    save();
+
+    return {
+      success: true,
+      contradiction: contradiction || null
+    };
+  }
+
+  function searchConcept(name) {
+    const query = normalize(name);
+
+    return data.facts.filter(f =>
+      f.subject === query ||
+      f.object === query
+    );
+  }
+
+  function searchRelation(subject, relation) {
+    subject = normalize(subject);
+    relation = normalize(relation);
+
+    return data.facts.filter(f =>
+      f.subject === subject &&
+      f.relation === relation
+    );
+  }
+
+  function related(subject) {
+    subject = normalize(subject);
+
+    return data.facts
+      .filter(f => f.subject === subject)
+      .map(f => ({
+        relation: f.relation,
+        object: f.object
+      }));
+  }
+
+  // Search for a chain of connected facts.
+  function findPath(start, destination, maxDepth = 4) {
+    start = normalize(start);
+    destination = normalize(destination);
+
+    if (start === destination) return [start];
+
+    const queue = [[start]];
+    const visited = new Set([start]);
+
+    while (queue.length) {
+      const path = queue.shift();
+      const current = path[path.length - 1];
+
+      if (path.length > maxDepth) continue;
+
+      const nextFacts = data.facts.filter(
+        f => f.subject === current
+      );
+
+      for (const fact of nextFacts) {
+        const next = fact.object;
+
+        if (visited.has(next)) continue;
+
+        const newPath = [...path, next];
+
+        if (next === destination) return newPath;
+
+        visited.add(next);
+        queue.push(newPath);
+      }
+    }
+
+    return null;
+  }
+
+  function explainPath(path) {
+    if (!path) return 'No connected knowledge path was found.';
+
+    const explanations = [];
+
+    for (let i = 0; i < path.length - 1; i++) {
+      const fact = data.facts.find(f =>
+        f.subject === path[i] &&
+        f.object === path[i + 1]
+      );
+
+      if (fact) {
+        explanations.push(
+          fact.subject + ' --[' + fact.relation + ']--> ' +
+          fact.object
+        );
+      }
+    }
+
+    return explanations.join('\n');
+  }
+
+  function reason(question) {
+    const words = question.match(/[a-z0-9]+/gi) || [];
+    const concepts = Object.keys(data.concepts);
+
+    const matched = concepts.filter(concept =>
+      words.some(word => normalize(word) === concept)
+    );
+
+    if (matched.length === 0) {
+      return 'I could not identify a concept in my knowledge graph. Teach me using the learn fact command.';
+    }
+
+    const results = [];
+
+    matched.forEach(concept => {
+      const facts = searchConcept(concept);
+
+      results.push('Concept: ' + concept);
+
+      facts.forEach(f => {
+        results.push(
+          f.subject + ' ' + f.relation + ' ' + f.object
+        );
+      });
+    });
+
+    if (matched.length >= 2) {
+      const path = findPath(matched[0], matched[1]);
+
+      results.push('');
+      results.push('Connection analysis:');
+      results.push(explainPath(path));
+    }
+
+    results.push('');
+    results.push('These conclusions are based only on stored facts.');
+
+    return results.join('\n');
+  }
+
+  function stats() {
+    return {
+      facts: data.facts.length,
+      concepts: Object.keys(data.concepts).length
+    };
+  }
+
+  return {
+    addFact,
+    searchConcept,
+    searchRelation,
+    related,
+    findPath,
+    explainPath,
+    reason,
+    stats
+  };
+})();
+
+// Connect Stage 3 to the existing Jarvis brain.
+
+const previousBrainResponse = brainResponse;
+
+brainResponse = function(input) {
+  const text = input.trim();
+  const lower = text.toLowerCase();
+
+  // Teach Jarvis a structured fact:
+  // learn fact: subject | relation | object
+
+  if (lower.startsWith('learn fact:')) {
+    const value = text.slice('learn fact:'.length);
+    const parts = value.split('|').map(x => x.trim());
+
+    if (parts.length !== 3) {
+      return 'Use this format:\nlearn fact: Paris | capital of | France';
+    }
+
+    const result = KnowledgeBrain.addFact(
+      parts[0], parts[1], parts[2]
+    );
+
+    if (!result.success) return result.message;
+
+    if (result.duplicate) return 'I already know that fact.';
+
+    if (result.contradiction) {
+      return 'Fact saved, but I found a possible contradiction:\n' +
+        result.contradiction.subject + ' ' +
+        result.contradiction.relation + ' ' +
+        result.contradiction.object +
+        '\nNew fact: ' + parts[0] + ' ' +
+        parts[1] + ' ' + parts[2] +
+        '\nPlease check which one is correct.';
+    }
+
+    return 'Fact learned and added to my knowledge graph.';
+  }
+
+  if (lower.startsWith('knowledge about:')) {
+    const concept = text.slice('knowledge about:'.length).trim();
+    const facts = KnowledgeBrain.searchConcept(concept);
+
+    return facts.length
+      ? facts.map(f =>
+          f.subject + ' --[' + f.relation + ']--> ' + f.object
+        ).join('\n')
+      : 'I have no stored facts about ' + concept + '.';
+  }
+
+  if (lower.startsWith('connect:')) {
+    const parts = text.slice('connect:'.length)
+      .split('|').map(x => x.trim());
+
+    if (parts.length !== 2) {
+      return 'Use: connect: Paris | Europe';
+    }
+
+    const path = KnowledgeBrain.findPath(parts[0], parts[1]);
+
+    return KnowledgeBrain.explainPath(path);
+  }
+
+  if (lower.startsWith('reason over:')) {
+    return KnowledgeBrain.reason(
+      text.slice('reason over:'.length)
+    );
+  }
+
+  if (lower === 'knowledge status') {
+    const s = KnowledgeBrain.stats();
+
+    return [
+      'JARVIS KNOWLEDGE STATUS',
+      'Stored facts: ' + s.facts,
+      'Known concepts: ' + s.concepts,
+      'Knowledge graph: active'
+    ].join('\n');
+  }
+
+  return previousBrainResponse(input);
+};
+
+console.log('Jarvis Stage 3 Knowledge Engine loaded.');

@@ -444,3 +444,248 @@ $('#clear')?.addEventListener('click', () => {
 
 renderMem();
 saveAll();
+
+
+/* =====================================
+   JARVIS STAGE 2: LANGUAGE INTELLIGENCE
+   ===================================== */
+
+const LanguageBrain = (() => {
+  const KEY = 'jarvis_language_v2';
+
+  let data;
+
+  try {
+    data = JSON.parse(localStorage.getItem(KEY)) || {
+      vocabulary: {},
+      associations: {},
+      sentences: [],
+      corrections: [],
+      context: []
+    };
+  } catch {
+    data = {
+      vocabulary: {},
+      associations: {},
+      sentences: [],
+      corrections: [],
+      context: []
+    };
+  }
+
+  const save = () =>
+    localStorage.setItem(KEY, JSON.stringify(data));
+
+  function words(text) {
+    return (text.toLowerCase().match(/[a-z0-9']+/g) || [])
+      .filter(w => w.length > 1);
+  }
+
+  function learnVocabulary(text) {
+    const tokens = words(text);
+
+    tokens.forEach(word => {
+      if (!data.vocabulary[word]) {
+        data.vocabulary[word] = {
+          occurrences: 0,
+          examples: []
+        };
+      }
+
+      const entry = data.vocabulary[word];
+      entry.occurrences++;
+
+      if (!entry.examples.includes(text)) {
+        entry.examples.push(text);
+        entry.examples = entry.examples.slice(-5);
+      }
+    });
+  }
+
+  function learnAssociations(text) {
+    const tokens = [...new Set(words(text))];
+
+    tokens.forEach((word, index) => {
+      if (!data.associations[word]) {
+        data.associations[word] = {};
+      }
+
+      tokens.forEach((other, otherIndex) => {
+        if (word === other || Math.abs(index - otherIndex) > 4) {
+          return;
+        }
+
+        data.associations[word][other] =
+          (data.associations[word][other] || 0) + 1;
+      });
+    });
+  }
+
+  function learnSentence(text) {
+    if (!data.sentences.includes(text)) {
+      data.sentences.push(text);
+      data.sentences = data.sentences.slice(-500);
+    }
+  }
+
+  function learn(text) {
+    if (!text || !text.trim()) return;
+
+    learnVocabulary(text);
+    learnAssociations(text);
+    learnSentence(text);
+
+    data.context.push({
+      text,
+      time: Date.now()
+    });
+
+    data.context = data.context.slice(-30);
+    save();
+  }
+
+  function correct(original, corrected) {
+    data.corrections.push({
+      original,
+      corrected,
+      time: Date.now()
+    });
+
+    data.corrections = data.corrections.slice(-200);
+    learn(corrected);
+    save();
+  }
+
+  function related(word) {
+    const associations = data.associations[word.toLowerCase()] || {};
+
+    return Object.entries(associations)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(x => x[0]);
+  }
+
+  function understand(input) {
+    const tokens = words(input);
+
+    const known = tokens.filter(
+      word => !!data.vocabulary[word]
+    );
+
+    const unknown = tokens.filter(
+      word => !data.vocabulary[word]
+    );
+
+    const connections = {};
+
+    tokens.forEach(word => {
+      connections[word] = related(word);
+    });
+
+    return {
+      words: tokens,
+      known,
+      unknown,
+      connections,
+      learnedSentences: data.sentences.length
+    };
+  }
+
+  function findExamples(input) {
+    const query = new Set(words(input));
+
+    return data.sentences
+      .map(sentence => {
+        const sentenceWords = words(sentence);
+        const score = sentenceWords.filter(
+          word => query.has(word)
+        ).length;
+
+        return { sentence, score };
+      })
+      .filter(item => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
+  }
+
+  function report() {
+    return {
+      vocabulary: Object.keys(data.vocabulary).length,
+      associations: Object.keys(data.associations).length,
+      sentences: data.sentences.length,
+      corrections: data.corrections.length,
+      context: data.context.length
+    };
+  }
+
+  return {
+    learn,
+    correct,
+    understand,
+    findExamples,
+    report
+  };
+})();
+
+// Automatically learn language patterns from conversations.
+// This does not mean every statement is a verified fact.
+
+const originalBrainResponse = brainResponse;
+
+brainResponse = function(input) {
+  const text = input.trim();
+  const lower = text.toLowerCase();
+
+  if (lower.startsWith('teach language:')) {
+    const lesson = text.slice('teach language:'.length).trim();
+    LanguageBrain.learn(lesson);
+    return 'Language lesson processed and stored.';
+  }
+
+  if (lower.startsWith('correct yourself:')) {
+    const correction = text.slice('correct yourself:'.length).trim();
+    LanguageBrain.correct(text, correction);
+    remember('Language correction: ' + correction);
+    return 'Correction processed and added to my language experience.';
+  }
+
+  if (lower === 'language status') {
+    const s = LanguageBrain.report();
+
+    return [
+      'JARVIS LANGUAGE STATUS',
+      'Vocabulary entries: ' + s.vocabulary,
+      'Word connections: ' + s.associations,
+      'Learned sentences: ' + s.sentences,
+      'Corrections: ' + s.corrections,
+      'Recent context entries: ' + s.context
+    ].join('\n');
+  }
+
+  if (lower.startsWith('analyze language:')) {
+    const sentence = text.slice('analyze language:'.length).trim();
+    const result = LanguageBrain.understand(sentence);
+
+    return [
+      'LANGUAGE ANALYSIS',
+      'Words: ' + result.words.join(', '),
+      'Previously seen: ' + (result.known.join(', ') || 'None'),
+      'New words: ' + (result.unknown.join(', ') || 'None'),
+      'Learned examples: ' + result.learnedSentences,
+      'Word associations: ' + JSON.stringify(result.connections, null, 2)
+    ].join('\n');
+  }
+
+  if (lower.startsWith('find language:')) {
+    const query = text.slice('find language:'.length).trim();
+    const matches = LanguageBrain.findExamples(query);
+
+    return matches.length
+      ? matches.map(x => x.sentence).join('\n')
+      : 'I have not learned a matching sentence yet.';
+  }
+
+  return originalBrainResponse(input);
+};
+
+console.log('Jarvis Language Intelligence loaded.');

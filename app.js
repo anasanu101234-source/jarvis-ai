@@ -1,35 +1,69 @@
 
-const $ = s => document.querySelector(s);
+/* =====================================================
+   JARVIS BRAIN V3
+   Seven integrated experimental intelligence modules
+   No Cloudflare, no external AI API.
+   ===================================================== */
 
-const STORAGE = {
+const $ = selector => document.querySelector(selector);
+
+const DB = {
   memories: 'jarvis_memories',
   history: 'jarvis_history',
-  brain: 'jarvis_brain_v2',
-  experiences: 'jarvis_experiences'
+  language: 'jarvis_language',
+  knowledge: 'jarvis_knowledge',
+  experiences: 'jarvis_experiences',
+  network: 'jarvis_network',
+  improvements: 'jarvis_improvements'
 };
 
-const load = (key, fallback) => {
+function read(key, fallback) {
   try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    const value = JSON.parse(localStorage.getItem(key));
+    return value ?? fallback;
   } catch {
     return fallback;
   }
-};
+}
 
-let memories = load(STORAGE.memories, []);
-let history = load(STORAGE.history, []);
-let experiences = load(STORAGE.experiences, []);
+function write(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (error) {
+    console.error('Jarvis storage error:', error);
+    return false;
+  }
+}
 
-const INPUTS = 96;
-const HIDDEN = 24;
+let memories = read(DB.memories, []);
+let history = read(DB.history, []);
+let experiences = read(DB.experiences, []);
+let improvements = read(DB.improvements, []);
+
+/* =====================================================
+   STAGE 1 — NEURAL FOUNDATION
+   A small trainable neural network for intent patterns.
+   ===================================================== */
+
+const INPUTS = 64;
+const HIDDEN = 16;
+
 const INTENTS = [
-  'greeting', 'identity', 'memory', 'reasoning',
-  'learning', 'help', 'question'
+  'greeting',
+  'identity',
+  'memory',
+  'reasoning',
+  'learning',
+  'help',
+  'question'
 ];
 
-const randomWeight = () => (Math.random() - 0.5) * 0.2;
+function randomWeight() {
+  return (Math.random() - 0.5) * 0.2;
+}
 
-function createBrain() {
+function newNetwork() {
   return {
     w1: Array.from({length: HIDDEN}, () =>
       Array.from({length: INPUTS}, randomWeight)),
@@ -37,198 +71,571 @@ function createBrain() {
     w2: Array.from({length: INTENTS.length}, () =>
       Array.from({length: HIDDEN}, randomWeight)),
     b2: Array(INTENTS.length).fill(0),
-    trained: 0
+    training: 0
   };
 }
 
-let brain = load(STORAGE.brain, null) || createBrain();
+let network = read(DB.network, null) || newNetwork();
 
-function saveBrain() {
-  localStorage.setItem(STORAGE.brain, JSON.stringify(brain));
+function tokenize(text) {
+  return String(text).toLowerCase()
+    .match(/[a-z0-9']+/g) || [];
 }
 
-function saveAll() {
-  localStorage.setItem(STORAGE.memories, JSON.stringify(memories));
-  localStorage.setItem(STORAGE.history, JSON.stringify(history.slice(-100)));
-  localStorage.setItem(STORAGE.experiences, JSON.stringify(experiences.slice(-300)));
-}
+function hash(word) {
+  let h = 2166136261;
 
-function hashWord(word) {
-  let hash = 2166136261;
   for (let i = 0; i < word.length; i++) {
-    hash ^= word.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+    h ^= word.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return (hash >>> 0) % INPUTS;
+
+  return (h >>> 0) % INPUTS;
 }
 
 function vectorize(text) {
   const vector = Array(INPUTS).fill(0);
-  const words = text.toLowerCase().match(/[a-z0-9']+/g) || [];
 
-  words.forEach(word => {
-    vector[hashWord(word)] += 1;
+  tokenize(text).forEach(word => {
+    vector[hash(word)]++;
   });
 
-  const length = Math.sqrt(vector.reduce((s, x) => s + x * x, 0)) || 1;
-  return vector.map(x => x / length);
+  const magnitude = Math.sqrt(
+    vector.reduce((sum, value) => sum + value * value, 0)
+  ) || 1;
+
+  return vector.map(value => value / magnitude);
 }
 
 function softmax(values) {
   const max = Math.max(...values);
-  const exps = values.map(x => Math.exp(x - max));
-  const total = exps.reduce((a, b) => a + b, 0) || 1;
-  return exps.map(x => x / total);
+  const exp = values.map(value => Math.exp(value - max));
+  const total = exp.reduce((a, b) => a + b, 0);
+
+  return exp.map(value => value / total);
 }
 
-function forward(input) {
-  const hidden = brain.w1.map((weights, i) => {
-    let sum = brain.b1[i];
-    weights.forEach((w, j) => sum += w * input[j]);
-    return Math.tanh(sum);
-  });
-
-  const output = brain.w2.map((weights, i) => {
-    let sum = brain.b2[i];
-    weights.forEach((w, j) => sum += w * hidden[j]);
-    return sum;
-  });
-
-  return {hidden, probabilities: softmax(output)};
-}
-
-function train(text, label) {
-  const target = INTENTS.indexOf(label);
-  if (target < 0) return;
-
+function predictIntent(text) {
   const input = vectorize(text);
-  const {hidden, probabilities} = forward(input);
-  const error = probabilities.map((p, i) =>
-    p - (i === target ? 1 : 0)
-  );
 
-  const learningRate = 0.025;
-  const hiddenError = Array(HIDDEN).fill(0);
+  const hidden = network.w1.map((weights, i) => {
+    let total = network.b1[i];
 
-  for (let i = 0; i < INTENTS.length; i++) {
-    for (let j = 0; j < HIDDEN; j++) {
-      hiddenError[j] += error[i] * brain.w2[i][j];
-      brain.w2[i][j] -= learningRate * error[i] * hidden[j];
-    }
-    brain.b2[i] -= learningRate * error[i];
-  }
+    weights.forEach((weight, j) => {
+      total += weight * input[j];
+    });
 
-  for (let j = 0; j < HIDDEN; j++) {
-    const gradient = hiddenError[j] * (1 - hidden[j] * hidden[j]);
-    for (let k = 0; k < INPUTS; k++) {
-      brain.w1[j][k] -= learningRate * gradient * input[k];
-    }
-    brain.b1[j] -= learningRate * gradient;
-  }
+    return Math.tanh(total);
+  });
 
-  brain.trained++;
-}
+  const output = network.w2.map((weights, i) => {
+    let total = network.b2[i];
 
-function predict(text) {
-  const result = forward(vectorize(text)).probabilities;
-  const index = result.indexOf(Math.max(...result));
+    weights.forEach((weight, j) => {
+      total += weight * hidden[j];
+    });
+
+    return total;
+  });
+
+  const probabilities = softmax(output);
+  const index = probabilities.indexOf(Math.max(...probabilities));
+
   return {
     intent: INTENTS[index],
-    confidence: result[index]
+    confidence: probabilities[index],
+    input,
+    hidden,
+    probabilities
   };
 }
 
-// Initial examples teach the network basic language patterns.
-const examples = {
-  greeting: [
-    'hello', 'hi jarvis', 'hey there', 'good morning',
-    'good evening', 'howdy'
-  ],
-  identity: [
-    'who are you', 'what is your name',
-    'tell me about yourself', 'what are you'
-  ],
-  memory: [
-    'what do you remember', 'show my memories',
-    'what have you learned', 'recall information'
-  ],
-  reasoning: [
-    'help me solve a problem', 'think through this',
-    'explain your reasoning', 'analyze this problem'
-  ],
-  learning: [
-    'learn something new', 'remember this fact',
-    'I want to teach you', 'learn from my correction'
-  ],
-  help: [
-    'help me', 'what can you do',
-    'how do I use you', 'show commands'
-  ],
-  question: [
-    'why is the sky blue', 'what is artificial intelligence',
-    'how does a computer work', 'explain something'
-  ]
+function trainNetwork(text, label) {
+  const target = INTENTS.indexOf(label);
+  if (target < 0) return;
+
+  const prediction = predictIntent(text);
+  const error = prediction.probabilities.map((p, i) =>
+    p - (i === target ? 1 : 0)
+  );
+
+  const hiddenError = Array(HIDDEN).fill(0);
+  const rate = 0.025;
+
+  for (let i = 0; i < INTENTS.length; i++) {
+    for (let j = 0; j < HIDDEN; j++) {
+      hiddenError[j] += error[i] * network.w2[i][j];
+      network.w2[i][j] -= rate * error[i] * prediction.hidden[j];
+    }
+
+    network.b2[i] -= rate * error[i];
+  }
+
+  for (let j = 0; j < HIDDEN; j++) {
+    const gradient = hiddenError[j] *
+      (1 - prediction.hidden[j] ** 2);
+
+    for (let k = 0; k < INPUTS; k++) {
+      network.w1[j][k] -= rate * gradient * prediction.input[k];
+    }
+
+    network.b1[j] -= rate * gradient;
+  }
+
+  network.training++;
+  write(DB.network, network);
+}
+
+// Initial training examples.
+const trainingExamples = {
+  greeting: ['hello', 'hi', 'hey', 'good morning'],
+  identity: ['who are you', 'what is your name'],
+  memory: ['what do you remember', 'show my memories'],
+  reasoning: ['help me solve a problem', 'analyze this problem'],
+  learning: ['teach yourself', 'learn something new'],
+  help: ['help me', 'what can you do'],
+  question: ['explain artificial intelligence', 'how does a computer work']
 };
 
-if (brain.trained === 0) {
-  for (const [intent, phrases] of Object.entries(examples)) {
-    for (const phrase of phrases) train(phrase, intent);
-  }
-  saveBrain();
-}
-
-// Memory and experience system.
-function remember(value) {
-  memories.unshift({
-    text: value,
-    time: new Date().toISOString()
+if (network.training === 0) {
+  Object.entries(trainingExamples).forEach(([label, phrases]) => {
+    phrases.forEach(phrase => trainNetwork(phrase, label));
   });
-  memories = memories.slice(0, 300);
-  saveAll();
 }
 
-function findMemories(query) {
-  const words = query.toLowerCase().match(/[a-z0-9']+/g) || [];
+/* =====================================================
+   STAGE 2 — LANGUAGE EXPERIENCE
+   Learns vocabulary and word associations.
+   ===================================================== */
 
-  return memories
-    .map(m => {
-      const text = typeof m === 'string' ? m : m.text;
-      const target = text.toLowerCase();
-      const score = words.reduce((n, word) =>
-        n + (target.includes(word) ? 1 : 0), 0);
-      return {text, score};
-    })
-    .filter(m => m.score > 0)
+let language = read(DB.language, {
+  vocabulary: {},
+  associations: {},
+  sentences: [],
+  corrections: []
+});
+
+function learnLanguage(text) {
+  const words = tokenize(text);
+
+  words.forEach((word, index) => {
+    language.vocabulary[word] =
+      (language.vocabulary[word] || 0) + 1;
+
+    if (!language.associations[word]) {
+      language.associations[word] = {};
+    }
+
+    words.forEach((other, otherIndex) => {
+      if (word === other || Math.abs(index - otherIndex) > 4) {
+        return;
+      }
+
+      const connections = language.associations[word];
+
+      connections[other] = (connections[other] || 0) + 1;
+    });
+  });
+
+  if (text.trim() && !language.sentences.includes(text)) {
+    language.sentences.push(text);
+    language.sentences = language.sentences.slice(-500);
+  }
+
+  write(DB.language, language);
+}
+
+function languageStatus() {
+  return {
+    vocabulary: Object.keys(language.vocabulary).length,
+    associations: Object.keys(language.associations).length,
+    sentences: language.sentences.length,
+    corrections: language.corrections.length
+  };
+}
+
+function findLanguageExamples(query) {
+  const queryWords = new Set(tokenize(query));
+
+  return language.sentences
+    .map(sentence => ({
+      sentence,
+      score: tokenize(sentence)
+        .filter(word => queryWords.has(word)).length
+    }))
+    .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 5);
 }
 
-function saveExperience(user, answer) {
-  experiences.push({
-    user,
-    answer,
+/* =====================================================
+   STAGE 3 — KNOWLEDGE GRAPH
+   Stores facts as subject, relation and object.
+   ===================================================== */
+
+let knowledge = read(DB.knowledge, {
+  facts: []
+});
+
+function learnFact(subject, relation, object) {
+  subject = subject.trim().toLowerCase();
+  relation = relation.trim().toLowerCase();
+  object = object.trim().toLowerCase();
+
+  if (!subject || !relation || !object) {
+    return 'All three fact fields are required.';
+  }
+
+  const duplicate = knowledge.facts.some(f =>
+    f.subject === subject &&
+    f.relation === relation &&
+    f.object === object
+  );
+
+  if (duplicate) return 'I already have that fact.';
+
+  const conflict = knowledge.facts.filter(f =>
+    f.subject === subject &&
+    f.relation === relation &&
+    f.object !== object
+  );
+
+  knowledge.facts.push({
+    subject,
+    relation,
+    object,
     time: new Date().toISOString()
   });
-  experiences = experiences.slice(-300);
-  saveAll();
+
+  knowledge.facts = knowledge.facts.slice(-2000);
+  write(DB.knowledge, knowledge);
+
+  if (conflict.length) {
+    return 'Fact saved, but possible contradiction found. Check the other stored facts.';
+  }
+
+  return 'Fact added to my knowledge graph.';
 }
 
-// A transparent, step-by-step reasoning scaffold.
+function factsAbout(concept) {
+  const name = concept.trim().toLowerCase();
+
+  return knowledge.facts.filter(f =>
+    f.subject === name || f.object === name
+  );
+}
+
+function findKnowledgePath(start, destination) {
+  start = start.toLowerCase().trim();
+  destination = destination.toLowerCase().trim();
+
+  const queue = [[start]];
+  const visited = new Set([start]);
+
+  while (queue.length) {
+    const path = queue.shift();
+    const current = path[path.length - 1];
+
+    if (current === destination) return path;
+    if (path.length >= 6) continue;
+
+    const nextFacts = knowledge.facts.filter(
+      f => f.subject === current
+    );
+
+    for (const fact of nextFacts) {
+      if (visited.has(fact.object)) continue;
+
+      visited.add(fact.object);
+      queue.push([...path, fact.object]);
+    }
+  }
+
+  return null;
+}
+
+function explainPath(path) {
+  if (!path) return 'No connection found in my stored knowledge.';
+
+  const lines = [];
+
+  for (let i = 0; i < path.length - 1; i++) {
+    const fact = knowledge.facts.find(f =>
+      f.subject === path[i] &&
+      f.object === path[i + 1]
+    );
+
+    if (fact) {
+      lines.push(
+        fact.subject + ' --[' + fact.relation + ']--> ' + fact.object
+      );
+    }
+  }
+
+  return lines.join('\n') || 'No connection found.';
+}
+
+/* =====================================================
+   STAGE 4 — REASONING AND PLANNING
+   Creates explicit problem-solving steps.
+   ===================================================== */
+
 function reason(problem) {
-  const related = findMemories(problem);
+  const related = [];
+
+  tokenize(problem).forEach(word => {
+    factsAbout(word).forEach(fact => related.push(fact));
+  });
+
+  const unique = [...new Set(related)];
 
   return [
-    'My current reasoning process:',
+    'REASONING REPORT',
     '',
-    '1. Problem: ' + problem,
-    '2. Information available: ' +
-      (related.length
-        ? related.map(x => x.text).join('; ')
-        : 'No matching saved memories.'),
-    '3. Limitation: I do not have enough verified information to establish every fact.',
-    '4. Next step: identify missing information and test possible explanations.'
+    'Problem: ' + problem,
+    '',
+    'Step 1 — Identify the problem.',
+    'Step 2 — Retrieve relevant stored information.',
+    'Step 3 — Compare available facts.',
+    'Step 4 — Identify missing information.',
+    'Step 5 — Form a provisional conclusion.',
+    '',
+    'Relevant knowledge:',
+    unique.length
+      ? unique.map(f =>
+          f.subject + ' ' + f.relation + ' ' + f.object
+        ).join('\n')
+      : 'No matching facts were found.',
+    '',
+    'Conclusion: This is a structured analysis, not a verified answer.'
   ].join('\n');
 }
+
+function makePlan(goal) {
+  return [
+    'GOAL: ' + goal,
+    '',
+    '1. Define the desired result.',
+    '2. Identify available resources.',
+    '3. Divide the goal into smaller tasks.',
+    '4. Work on the highest-priority task.',
+    '5. Check whether the result meets the goal.',
+    '6. Revise the plan if the result fails.',
+    '',
+    'This is a suggested plan, not an executed task.'
+  ].join('\n');
+}
+
+/* =====================================================
+   STAGE 5 — CONTINUOUS LEARNING
+   Learns language patterns from conversations.
+   Explicit teaching is required for trusted facts.
+   ===================================================== */
+
+function recordExperience(userText, answer) {
+  experiences.push({
+    input: userText,
+    output: answer,
+    time: new Date().toISOString()
+  });
+
+  experiences = experiences.slice(-500);
+  write(DB.experiences, experiences);
+
+  // Automatically learns word patterns, not factual truth.
+  learnLanguage(userText);
+}
+
+function teachExample(text, label) {
+  if (!INTENTS.includes(label)) {
+    return 'Unknown category. Available categories: ' + INTENTS.join(', ');
+  }
+
+  trainNetwork(text, label);
+
+  return 'Training example processed for category: ' + label;
+}
+
+function addCorrection(text) {
+  language.corrections.push({
+    correction: text,
+    time: new Date().toISOString()
+  });
+
+  language.corrections = language.corrections.slice(-200);
+  write(DB.language, language);
+
+  return 'Correction stored. It is not automatically treated as verified knowledge.';
+}
+
+/* =====================================================
+   STAGE 6 — CODING MODULE
+   Produces starter code templates.
+   Does not execute arbitrary generated code.
+   ===================================================== */
+
+function generateCode(request) {
+  const q = request.toLowerCase();
+
+  if (q.includes('html') || q.includes('website')) {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Project</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 40px;
+    }
+  </style>
+</head>
+<body>
+  <h1>My Project</h1>
+  <p>Describe your website here.</p>
+  <script>
+    console.log("Project started");
+  <\/script>
+</body>
+</html>`;
+  }
+
+  if (q.includes('javascript') || q.includes('js')) {
+    return `// JavaScript starter code
+
+function main() {
+  // Break your task into smaller steps.
+  console.log("Program started");
+}
+
+main();`;
+  }
+
+  if (q.includes('python')) {
+    return `# Python starter code
+
+def main():
+    # Break your task into smaller steps.
+    print("Program started")
+
+if __name__ == "__main__":
+    main()`;
+  }
+
+  return 'I have not learned to generate that kind of program yet. Try requesting an HTML, JavaScript or Python starter template.';
+}
+
+/* =====================================================
+   STAGE 7 — SELF-EVALUATION
+   Tracks unknown questions and suggests improvements.
+   Does not rewrite its own source code.
+   ===================================================== */
+
+function evaluatePerformance(input, answer) {
+  const prediction = predictIntent(input);
+
+  if (prediction.confidence < 0.35) {
+    improvements.push({
+      problem: input,
+      reason: 'Low intent recognition confidence',
+      time: new Date().toISOString()
+    });
+
+    improvements = improvements.slice(-200);
+    write(DB.improvements, improvements);
+  }
+
+  return prediction;
+}
+
+function selfReport() {
+  const lang = languageStatus();
+
+  return [
+    'JARVIS SELF-EVALUATION',
+    '',
+    'Neural training updates: ' + network.training,
+    'Vocabulary entries: ' + lang.vocabulary,
+    'Word associations: ' + lang.associations,
+    'Learned sentences: ' + lang.sentences,
+    'Stored knowledge facts: ' + knowledge.facts.length,
+    'Memories: ' + memories.length,
+    'Conversation experiences: ' + experiences.length,
+    'Improvement opportunities: ' + improvements.length,
+    '',
+    'I can track weaknesses and suggest improvements.',
+    'I cannot autonomously rewrite or safely upgrade my own source code.'
+  ].join('\n');
+}
+
+/* =====================================================
+   MEMORY SYSTEM
+   ===================================================== */
+
+function remember(text) {
+  memories.unshift({
+    text,
+    time: new Date().toISOString()
+  });
+
+  memories = memories.slice(0, 500);
+  write(DB.memories, memories);
+  renderMemories();
+}
+
+function recall(query) {
+  const words = tokenize(query);
+
+  return memories
+    .map(memory => {
+      const text = typeof memory === 'string'
+        ? memory
+        : memory.text;
+
+      const score = words.filter(word =>
+        text.toLowerCase().includes(word)
+      ).length;
+
+      return {text, score};
+    })
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+}
+
+function renderMemories() {
+  if (!$('#count') || !$('#memories')) return;
+
+  $('#count').textContent = memories.length + ' notes';
+  $('#memories').innerHTML = '';
+
+  memories.forEach((memory, index) => {
+    const text = typeof memory === 'string'
+      ? memory
+      : memory.text;
+
+    const div = document.createElement('div');
+    div.className = 'note';
+    div.textContent = text;
+
+    const button = document.createElement('button');
+    button.textContent = '×';
+
+    button.onclick = () => {
+      memories.splice(index, 1);
+      write(DB.memories, memories);
+      renderMemories();
+    };
+
+    div.append(button);
+    $('#memories').append(div);
+  });
+}
+
+/* =====================================================
+   CENTRAL BRAIN — ONE MESSAGE HANDLER
+   ===================================================== */
 
 function brainResponse(input) {
   const text = input.trim();
@@ -236,761 +643,285 @@ function brainResponse(input) {
 
   if (!text) return 'Give me something to think about.';
 
-  if (/^(remember that|learn that|store that)\s+/i.test(text)) {
-    const fact = text.replace(/^(remember that|learn that|store that)\s+/i, '');
+  // Memory commands
+  if (/^(remember that|learn that)\s+/i.test(text)) {
+    const fact = text.replace(/^(remember that|learn that)\s+/i, '');
     remember(fact);
-    return 'Saved to my long-term memory: ' + fact;
+    return 'Saved in long-term memory: ' + fact;
   }
 
-  if (/^correct yourself:/i.test(text)) {
-    const correction = text.replace(/^correct yourself:/i, '');
-    remember('Correction: ' + correction);
-    return 'Correction stored. I can retrieve it in future conversations.';
-  }
-
-  if (lower.includes('forget everything')) {
-    memories = [];
-    experiences = [];
-    saveAll();
-    return 'My saved memories and experiences have been cleared.';
-  }
-
-  if (lower.includes('show your memory') ||
-      lower.includes('what do you remember')) {
+  if (lower === 'what do you remember' ||
+      lower === 'show my memories') {
     return memories.length
       ? memories.map((m, i) =>
           (i + 1) + '. ' + (typeof m === 'string' ? m : m.text)
         ).join('\n')
-      : 'My long-term memory is empty.';
+      : 'My memory is empty.';
   }
 
-  if (lower.includes('how much have you learned') ||
-      lower.includes('brain status')) {
+  if (lower === 'forget everything') {
+    memories = [];
+    experiences = [];
+    write(DB.memories, memories);
+    write(DB.experiences, experiences);
+    renderMemories();
+    return 'Memories and conversation experiences cleared.';
+  }
+
+  // Stage 2 commands
+  if (lower.startsWith('teach language:')) {
+    const lesson = text.slice(15).trim();
+    learnLanguage(lesson);
+    return 'Language example learned.';
+  }
+
+  if (lower.startsWith('find language:')) {
+    const query = text.slice(14).trim();
+    const results = findLanguageExamples(query);
+
+    return results.length
+      ? results.map(x => x.sentence).join('\n')
+      : 'No matching language examples found.';
+  }
+
+  if (lower === 'language status') {
+    return JSON.stringify(languageStatus(), null, 2);
+  }
+
+  if (lower.startsWith('correct yourself:')) {
+    const correction = text.slice(17).trim();
+    return addCorrection(correction);
+  }
+
+  if (lower.startsWith('teach example:')) {
+    const parts = text.slice(14).split('|');
+
+    if (parts.length !== 2) {
+      return 'Format: teach example: hello there | greeting';
+    }
+
+    return teachExample(parts[0].trim(), parts[1].trim());
+  }
+
+  // Stage 3 commands
+  if (lower.startsWith('learn fact:')) {
+    const parts = text.slice(11).split('|');
+
+    if (parts.length !== 3) {
+      return 'Format: learn fact: Earth | orbits | Sun';
+    }
+
+    return learnFact(parts[0], parts[1], parts[2]);
+  }
+
+  if (lower.startsWith('knowledge about:')) {
+    const concept = text.slice(16).trim();
+    const results = factsAbout(concept);
+
+    return results.length
+      ? results.map(f =>
+          f.subject + ' --[' + f.relation + ']--> ' + f.object
+        ).join('\n')
+      : 'No stored facts about that concept.';
+  }
+
+  if (lower.startsWith('connect:')) {
+    const parts = text.slice(8).split('|');
+
+    if (parts.length !== 2) {
+      return 'Format: connect: Earth | Sun';
+    }
+
+    return explainPath(findKnowledgePath(parts[0], parts[1]));
+  }
+
+  if (lower === 'knowledge status') {
+    return 'Stored facts: ' + knowledge.facts.length;
+  }
+
+  // Stage 4 commands
+  if (lower.startsWith('reason:')) {
+    return reason(text.slice(7).trim());
+  }
+
+  if (lower.startsWith('plan:')) {
+    return makePlan(text.slice(5).trim());
+  }
+
+  // Stage 6 commands
+  if (lower.startsWith('code:')) {
+    return generateCode(text.slice(5).trim());
+  }
+
+  // Stage 7 command
+  if (lower === 'self report' || lower === 'brain status') {
+    return selfReport();
+  }
+
+  // Basic conversation
+  if (/^(hi|hello|hey)\b/.test(lower)) {
+    return 'Hello. I am Jarvis. My local learning systems are active.';
+  }
+
+  if (lower.includes('who are you')) {
+    return 'I am Jarvis, an experimental JavaScript learning system.';
+  }
+
+  if (lower.includes('how are you')) {
+    return 'My systems are running. What would you like me to investigate?';
+  }
+
+  if (lower.includes('help')) {
     return [
-      'JARVIS BRAIN STATUS',
-      'Training updates: ' + brain.trained,
-      'Saved memories: ' + memories.length,
-      'Conversation experiences: ' + experiences.length,
-      'Neural network: ' + INPUTS + ' inputs, ' + HIDDEN +
-        ' hidden neurons, ' + INTENTS.length + ' output classes.',
-      'Mode: local learning prototype.'
+      'JARVIS COMMANDS',
+      'remember that [information]',
+      'teach language: [sentence]',
+      'teach example: [phrase] | [category]',
+      'correct yourself: [correction]',
+      'learn fact: [subject] | [relation] | [object]',
+      'knowledge about: [concept]',
+      'connect: [concept] | [concept]',
+      'reason: [problem]',
+      'plan: [goal]',
+      'code: [website/javascript/python request]',
+      'language status',
+      'knowledge status',
+      'self report'
     ].join('\n');
   }
 
-  if (lower.includes('time')) {
-    return 'Device time: ' + new Date().toLocaleString();
+  if (/^[0-9+\-*/().\s]+$/.test(text)) {
+    try {
+      const result = Function('"use strict"; return (' + text + ')')();
+
+      if (typeof result === 'number' && Number.isFinite(result)) {
+        return 'Calculation result: ' + result;
+      }
+    } catch {}
   }
 
-  if (lower.includes('date') || lower.includes('today')) {
-    return 'Today: ' + new Date().toLocaleDateString();
+  // Recall relevant memories
+  const saved = recall(text);
+
+  if (saved.length) {
+    return 'I found related memories:\n' +
+      saved.map(item => item.text).join('\n');
   }
 
-  if (lower.includes('reason') || lower.includes('analyze') ||
-      lower.includes('solve this problem')) {
-    return reason(text);
-  }
+  // Use the neural classifier
+  const prediction = predictIntent(text);
 
-  const prediction = predict(text);
+  if (prediction.confidence > 0.40) {
+    if (prediction.intent === 'identity') {
+      return 'I am Jarvis, your experimental local AI project.';
+    }
 
-  if (prediction.confidence > 0.48) {
-    if (prediction.intent === 'greeting')
-      return 'Hello. I am Jarvis. My learning system is running locally.';
+    if (prediction.intent === 'memory') {
+      return 'I have ' + memories.length + ' saved memories.';
+    }
 
-    if (prediction.intent === 'identity')
-      return 'I am Jarvis, an experimental learning system built in JavaScript.';
-
-    if (prediction.intent === 'memory')
-      return memories.length
-        ? 'I have ' + memories.length + ' saved memories. Ask me to show my memory.'
-        : 'I have no saved memories yet.';
-
-    if (prediction.intent === 'reasoning')
+    if (prediction.intent === 'reasoning') {
       return reason(text);
+    }
 
-    if (prediction.intent === 'learning')
-      return 'Teach me with "remember that..." or correct me with "correct yourself:...".';
+    if (prediction.intent === 'learning') {
+      return 'You can teach me using remember that, teach language, or learn fact.';
+    }
 
-    if (prediction.intent === 'help')
-      return 'I can save memories, recall them, learn language patterns from examples and perform basic structured reasoning.';
+    if (prediction.intent === 'help') {
+      return 'Ask me for help, or type "help" to see my commands.';
+    }
+
+    if (prediction.intent === 'greeting') {
+      return 'Hello. What shall we work on?';
+    }
   }
 
-  const related = findMemories(text);
-  if (related.length) {
-    return 'I found related information in my memory:\n' +
-      related.map(x => x.text).join('\n') +
-      '\n\nI cannot yet reliably answer every open-ended question.';
-  }
-
-  return 'I have not learned how to respond to that yet. You can teach me a fact with "remember that..." or give me a correction. My neural network currently recognises a limited set of patterns.';
+  return 'I do not yet know how to answer that. I recorded this as an area where I need improvement. You can teach me using "teach language:" or "learn fact:".';
 }
 
-function add(role, text) {
-  const chat = $('#chat');
-  if (!chat) return;
+/* =====================================================
+   INTERFACE CONNECTION
+   ===================================================== */
 
-  const d = document.createElement('div');
-  d.className = 'msg ' + role;
-  d.textContent = text;
-  chat.append(d);
-  chat.scrollTop = chat.scrollHeight;
+function addMessage(role, text) {
+  if (!$('#chat')) return;
+
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.textContent = text;
+
+  $('#chat').append(div);
+  $('#chat').scrollTop = $('#chat').scrollHeight;
 }
-
-function renderMem() {
-  if (!$('#count') || !$('#memories')) return;
-
-  $('#count').textContent = memories.length + ' notes';
-  $('#memories').innerHTML = '';
-
-  memories.forEach((m, i) => {
-    const d = document.createElement('div');
-    d.className = 'note';
-    d.textContent = typeof m === 'string' ? m : m.text;
-
-    const b = document.createElement('button');
-    b.textContent = '×';
-    b.onclick = () => {
-      memories.splice(i, 1);
-      saveAll();
-      renderMem();
-    };
-
-    d.append(b);
-    $('#memories').append(d);
-  });
-}
-
-$('#settings')?.addEventListener('submit', e => {
-  e.preventDefault();
-  alert('Jarvis is running locally. No worker URL is required.');
-});
 
 if ($('#state')) {
   $('#state').textContent = 'LOCAL BRAIN ACTIVE';
   $('#state').style.color = '#7be0b5';
 }
 
-$('#worker')?.setAttribute('placeholder', 'Not required - local brain');
-
-$('#memform')?.addEventListener('submit', e => {
-  e.preventDefault();
-  const value = $('#memory')?.value.trim();
-  if (!value) return;
-  remember(value);
-  $('#memory').value = '';
-  renderMem();
+$('#settings')?.addEventListener('submit', event => {
+  event.preventDefault();
+  alert('Jarvis runs locally. No Cloudflare Worker is required.');
 });
 
-$('#form')?.addEventListener('submit', e => {
-  e.preventDefault();
+$('#memform')?.addEventListener('submit', event => {
+  event.preventDefault();
+
+  const input = $('#memory')?.value.trim();
+  if (!input) return;
+
+  remember(input);
+  $('#memory').value = '';
+});
+
+$('#form')?.addEventListener('submit', event => {
+  event.preventDefault();
 
   const input = $('#message')?.value.trim();
   if (!input) return;
 
   $('#message').value = '';
-  add('user', input);
+  addMessage('user', input);
 
   const answer = brainResponse(input);
-  add('ai', answer);
+
+  addMessage('ai', answer);
 
   history.push(
     {role: 'user', content: input},
     {role: 'assistant', content: answer}
   );
 
-  // Store conversation experiences, but do not assume
-  // everything said in a conversation is a true fact.
-  saveExperience(input, answer);
+  history = history.slice(-100);
+  write(DB.history, history);
 
-  // Learn the network's recognition of this input.
-  const prediction = predict(input);
-  if (prediction.confidence > 0.48) {
-    train(input, prediction.intent);
-    saveBrain();
-  }
-
-  saveAll();
+  recordExperience(input, answer);
+  evaluatePerformance(input, answer);
 });
 
 $('#reflect')?.addEventListener('click', () => {
-  const report = [
-    'JARVIS SELF-REFLECTION',
-    '',
-    'Training updates: ' + brain.trained,
-    'Long-term memories: ' + memories.length,
-    'Conversation experiences: ' + experiences.length,
-    '',
-    'I can recognise patterns in text and retrieve stored information.',
-    'My current reasoning is limited and I cannot verify facts independently.',
-    'I need more training examples to improve.'
-  ];
-
-  if ($('#reflection')) $('#reflection').textContent = report.join('\n');
+  if ($('#reflection')) {
+    $('#reflection').textContent = selfReport();
+  }
 });
 
-$('#codeform')?.addEventListener('submit', e => {
-  e.preventDefault();
-  if ($('#codeout')) {
-    $('#codeout').textContent =
-      'My coding system is not yet implemented. ' +
-      'I need a code-planning, execution and testing module before I can safely write and evaluate programs.';
-  }
+$('#codeform')?.addEventListener('submit', event => {
+  event.preventDefault();
+
+  const request = $('#codereq')?.value.trim();
+  if (!request || !$('#codeout')) return;
+
+  $('#codeout').textContent = generateCode(request);
 });
 
 $('#clear')?.addEventListener('click', () => {
   if ($('#chat')) $('#chat').innerHTML = '';
+
   history = [];
-  localStorage.removeItem(STORAGE.history);
+  write(DB.history, history);
 });
 
-renderMem();
-saveAll();
+renderMemories();
 
-
-/* =====================================
-   JARVIS STAGE 2: LANGUAGE INTELLIGENCE
-   ===================================== */
-
-const LanguageBrain = (() => {
-  const KEY = 'jarvis_language_v2';
-
-  let data;
-
-  try {
-    data = JSON.parse(localStorage.getItem(KEY)) || {
-      vocabulary: {},
-      associations: {},
-      sentences: [],
-      corrections: [],
-      context: []
-    };
-  } catch {
-    data = {
-      vocabulary: {},
-      associations: {},
-      sentences: [],
-      corrections: [],
-      context: []
-    };
-  }
-
-  const save = () =>
-    localStorage.setItem(KEY, JSON.stringify(data));
-
-  function words(text) {
-    return (text.toLowerCase().match(/[a-z0-9']+/g) || [])
-      .filter(w => w.length > 1);
-  }
-
-  function learnVocabulary(text) {
-    const tokens = words(text);
-
-    tokens.forEach(word => {
-      if (!data.vocabulary[word]) {
-        data.vocabulary[word] = {
-          occurrences: 0,
-          examples: []
-        };
-      }
-
-      const entry = data.vocabulary[word];
-      entry.occurrences++;
-
-      if (!entry.examples.includes(text)) {
-        entry.examples.push(text);
-        entry.examples = entry.examples.slice(-5);
-      }
-    });
-  }
-
-  function learnAssociations(text) {
-    const tokens = [...new Set(words(text))];
-
-    tokens.forEach((word, index) => {
-      if (!data.associations[word]) {
-        data.associations[word] = {};
-      }
-
-      tokens.forEach((other, otherIndex) => {
-        if (word === other || Math.abs(index - otherIndex) > 4) {
-          return;
-        }
-
-        data.associations[word][other] =
-          (data.associations[word][other] || 0) + 1;
-      });
-    });
-  }
-
-  function learnSentence(text) {
-    if (!data.sentences.includes(text)) {
-      data.sentences.push(text);
-      data.sentences = data.sentences.slice(-500);
-    }
-  }
-
-  function learn(text) {
-    if (!text || !text.trim()) return;
-
-    learnVocabulary(text);
-    learnAssociations(text);
-    learnSentence(text);
-
-    data.context.push({
-      text,
-      time: Date.now()
-    });
-
-    data.context = data.context.slice(-30);
-    save();
-  }
-
-  function correct(original, corrected) {
-    data.corrections.push({
-      original,
-      corrected,
-      time: Date.now()
-    });
-
-    data.corrections = data.corrections.slice(-200);
-    learn(corrected);
-    save();
-  }
-
-  function related(word) {
-    const associations = data.associations[word.toLowerCase()] || {};
-
-    return Object.entries(associations)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(x => x[0]);
-  }
-
-  function understand(input) {
-    const tokens = words(input);
-
-    const known = tokens.filter(
-      word => !!data.vocabulary[word]
-    );
-
-    const unknown = tokens.filter(
-      word => !data.vocabulary[word]
-    );
-
-    const connections = {};
-
-    tokens.forEach(word => {
-      connections[word] = related(word);
-    });
-
-    return {
-      words: tokens,
-      known,
-      unknown,
-      connections,
-      learnedSentences: data.sentences.length
-    };
-  }
-
-  function findExamples(input) {
-    const query = new Set(words(input));
-
-    return data.sentences
-      .map(sentence => {
-        const sentenceWords = words(sentence);
-        const score = sentenceWords.filter(
-          word => query.has(word)
-        ).length;
-
-        return { sentence, score };
-      })
-      .filter(item => item.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5);
-  }
-
-  function report() {
-    return {
-      vocabulary: Object.keys(data.vocabulary).length,
-      associations: Object.keys(data.associations).length,
-      sentences: data.sentences.length,
-      corrections: data.corrections.length,
-      context: data.context.length
-    };
-  }
-
-  return {
-    learn,
-    correct,
-    understand,
-    findExamples,
-    report
-  };
-})();
-
-// Automatically learn language patterns from conversations.
-// This does not mean every statement is a verified fact.
-
-const originalBrainResponse = brainResponse;
-
-brainResponse = function(input) {
-  const text = input.trim();
-  const lower = text.toLowerCase();
-
-  if (lower.startsWith('teach language:')) {
-    const lesson = text.slice('teach language:'.length).trim();
-    LanguageBrain.learn(lesson);
-    return 'Language lesson processed and stored.';
-  }
-
-  if (lower.startsWith('correct yourself:')) {
-    const correction = text.slice('correct yourself:'.length).trim();
-    LanguageBrain.correct(text, correction);
-    remember('Language correction: ' + correction);
-    return 'Correction processed and added to my language experience.';
-  }
-
-  if (lower === 'language status') {
-    const s = LanguageBrain.report();
-
-    return [
-      'JARVIS LANGUAGE STATUS',
-      'Vocabulary entries: ' + s.vocabulary,
-      'Word connections: ' + s.associations,
-      'Learned sentences: ' + s.sentences,
-      'Corrections: ' + s.corrections,
-      'Recent context entries: ' + s.context
-    ].join('\n');
-  }
-
-  if (lower.startsWith('analyze language:')) {
-    const sentence = text.slice('analyze language:'.length).trim();
-    const result = LanguageBrain.understand(sentence);
-
-    return [
-      'LANGUAGE ANALYSIS',
-      'Words: ' + result.words.join(', '),
-      'Previously seen: ' + (result.known.join(', ') || 'None'),
-      'New words: ' + (result.unknown.join(', ') || 'None'),
-      'Learned examples: ' + result.learnedSentences,
-      'Word associations: ' + JSON.stringify(result.connections, null, 2)
-    ].join('\n');
-  }
-
-  if (lower.startsWith('find language:')) {
-    const query = text.slice('find language:'.length).trim();
-    const matches = LanguageBrain.findExamples(query);
-
-    return matches.length
-      ? matches.map(x => x.sentence).join('\n')
-      : 'I have not learned a matching sentence yet.';
-  }
-
-  return originalBrainResponse(input);
-};
-
-console.log('Jarvis Language Intelligence loaded.');
-
-/* ==========================================
-   JARVIS STAGE 3: KNOWLEDGE & REASONING ENGINE
-   ========================================== */
-
-const KnowledgeBrain = (() => {
-  const KEY = 'jarvis_knowledge_v3';
-
-  function load() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(KEY));
-      return saved && Array.isArray(saved.facts)
-        ? saved
-        : { facts: [], concepts: {} };
-    } catch {
-      return { facts: [], concepts: {} };
-    }
-  }
-
-  let data = load();
-
-  function save() {
-    localStorage.setItem(KEY, JSON.stringify(data));
-  }
-
-  function normalize(value) {
-    return String(value).trim().toLowerCase();
-  }
-
-  function addFact(subject, relation, object) {
-    subject = normalize(subject);
-    relation = normalize(relation);
-    object = normalize(object);
-
-    if (!subject || !relation || !object) {
-      return { success: false, message: 'All three fields are required.' };
-    }
-
-    const contradiction = data.facts.find(f =>
-      f.subject === subject &&
-      f.relation === relation &&
-      f.object !== object
-    );
-
-    const duplicate = data.facts.some(f =>
-      f.subject === subject &&
-      f.relation === relation &&
-      f.object === object
-    );
-
-    if (duplicate) {
-      return { success: true, duplicate: true };
-    }
-
-    data.facts.push({
-      subject,
-      relation,
-      object,
-      created: new Date().toISOString()
-    });
-
-    data.concepts[subject] = true;
-    data.concepts[object] = true;
-
-    save();
-
-    return {
-      success: true,
-      contradiction: contradiction || null
-    };
-  }
-
-  function searchConcept(name) {
-    const query = normalize(name);
-
-    return data.facts.filter(f =>
-      f.subject === query ||
-      f.object === query
-    );
-  }
-
-  function searchRelation(subject, relation) {
-    subject = normalize(subject);
-    relation = normalize(relation);
-
-    return data.facts.filter(f =>
-      f.subject === subject &&
-      f.relation === relation
-    );
-  }
-
-  function related(subject) {
-    subject = normalize(subject);
-
-    return data.facts
-      .filter(f => f.subject === subject)
-      .map(f => ({
-        relation: f.relation,
-        object: f.object
-      }));
-  }
-
-  // Search for a chain of connected facts.
-  function findPath(start, destination, maxDepth = 4) {
-    start = normalize(start);
-    destination = normalize(destination);
-
-    if (start === destination) return [start];
-
-    const queue = [[start]];
-    const visited = new Set([start]);
-
-    while (queue.length) {
-      const path = queue.shift();
-      const current = path[path.length - 1];
-
-      if (path.length > maxDepth) continue;
-
-      const nextFacts = data.facts.filter(
-        f => f.subject === current
-      );
-
-      for (const fact of nextFacts) {
-        const next = fact.object;
-
-        if (visited.has(next)) continue;
-
-        const newPath = [...path, next];
-
-        if (next === destination) return newPath;
-
-        visited.add(next);
-        queue.push(newPath);
-      }
-    }
-
-    return null;
-  }
-
-  function explainPath(path) {
-    if (!path) return 'No connected knowledge path was found.';
-
-    const explanations = [];
-
-    for (let i = 0; i < path.length - 1; i++) {
-      const fact = data.facts.find(f =>
-        f.subject === path[i] &&
-        f.object === path[i + 1]
-      );
-
-      if (fact) {
-        explanations.push(
-          fact.subject + ' --[' + fact.relation + ']--> ' +
-          fact.object
-        );
-      }
-    }
-
-    return explanations.join('\n');
-  }
-
-  function reason(question) {
-    const words = question.match(/[a-z0-9]+/gi) || [];
-    const concepts = Object.keys(data.concepts);
-
-    const matched = concepts.filter(concept =>
-      words.some(word => normalize(word) === concept)
-    );
-
-    if (matched.length === 0) {
-      return 'I could not identify a concept in my knowledge graph. Teach me using the learn fact command.';
-    }
-
-    const results = [];
-
-    matched.forEach(concept => {
-      const facts = searchConcept(concept);
-
-      results.push('Concept: ' + concept);
-
-      facts.forEach(f => {
-        results.push(
-          f.subject + ' ' + f.relation + ' ' + f.object
-        );
-      });
-    });
-
-    if (matched.length >= 2) {
-      const path = findPath(matched[0], matched[1]);
-
-      results.push('');
-      results.push('Connection analysis:');
-      results.push(explainPath(path));
-    }
-
-    results.push('');
-    results.push('These conclusions are based only on stored facts.');
-
-    return results.join('\n');
-  }
-
-  function stats() {
-    return {
-      facts: data.facts.length,
-      concepts: Object.keys(data.concepts).length
-    };
-  }
-
-  return {
-    addFact,
-    searchConcept,
-    searchRelation,
-    related,
-    findPath,
-    explainPath,
-    reason,
-    stats
-  };
-})();
-
-// Connect Stage 3 to the existing Jarvis brain.
-
-const previousBrainResponse = brainResponse;
-
-brainResponse = function(input) {
-  const text = input.trim();
-  const lower = text.toLowerCase();
-
-  // Teach Jarvis a structured fact:
-  // learn fact: subject | relation | object
-
-  if (lower.startsWith('learn fact:')) {
-    const value = text.slice('learn fact:'.length);
-    const parts = value.split('|').map(x => x.trim());
-
-    if (parts.length !== 3) {
-      return 'Use this format:\nlearn fact: Paris | capital of | France';
-    }
-
-    const result = KnowledgeBrain.addFact(
-      parts[0], parts[1], parts[2]
-    );
-
-    if (!result.success) return result.message;
-
-    if (result.duplicate) return 'I already know that fact.';
-
-    if (result.contradiction) {
-      return 'Fact saved, but I found a possible contradiction:\n' +
-        result.contradiction.subject + ' ' +
-        result.contradiction.relation + ' ' +
-        result.contradiction.object +
-        '\nNew fact: ' + parts[0] + ' ' +
-        parts[1] + ' ' + parts[2] +
-        '\nPlease check which one is correct.';
-    }
-
-    return 'Fact learned and added to my knowledge graph.';
-  }
-
-  if (lower.startsWith('knowledge about:')) {
-    const concept = text.slice('knowledge about:'.length).trim();
-    const facts = KnowledgeBrain.searchConcept(concept);
-
-    return facts.length
-      ? facts.map(f =>
-          f.subject + ' --[' + f.relation + ']--> ' + f.object
-        ).join('\n')
-      : 'I have no stored facts about ' + concept + '.';
-  }
-
-  if (lower.startsWith('connect:')) {
-    const parts = text.slice('connect:'.length)
-      .split('|').map(x => x.trim());
-
-    if (parts.length !== 2) {
-      return 'Use: connect: Paris | Europe';
-    }
-
-    const path = KnowledgeBrain.findPath(parts[0], parts[1]);
-
-    return KnowledgeBrain.explainPath(path);
-  }
-
-  if (lower.startsWith('reason over:')) {
-    return KnowledgeBrain.reason(
-      text.slice('reason over:'.length)
-    );
-  }
-
-  if (lower === 'knowledge status') {
-    const s = KnowledgeBrain.stats();
-
-    return [
-      'JARVIS KNOWLEDGE STATUS',
-      'Stored facts: ' + s.facts,
-      'Known concepts: ' + s.concepts,
-      'Knowledge graph: active'
-    ].join('\n');
-  }
-
-  return 'Stage 3 is active. Message received: ' + input;
-};
-
-console.log('Jarvis Stage 3 Knowledge Engine loaded.');
+console.log('JARVIS BRAIN V3: ALL SEVEN MODULES LOADED');

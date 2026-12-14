@@ -990,9 +990,7 @@ brainResponse = function(input) {
     ].join('\n');
   }
 
-  return previousBrainResponse(input);
+  return 'Stage 3 is active. Message received: ' + input;
 };
 
 console.log('Jarvis Stage 3 Knowledge Engine loaded.');
-
-const previousBrainResponse = brainResponse;
